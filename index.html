@@ -292,7 +292,20 @@ let selectedCat = 'salary';
 let viewYear = new Date().getFullYear();
 let viewMonth = new Date().getMonth();
 let statPeriod = 'month';
+let statYear = new Date().getFullYear();
+let statMonth = new Date().getMonth();
 
+// Dzisiejsza data w lokalnej strefie (toISOString() daje UTC → po północy byłby "wczoraj")
+function todayStr() {
+  const d = new Date();
+  return d.getFullYear() + '-' + String(d.getMonth()+1).padStart(2,'0') + '-' + String(d.getDate()).padStart(2,'0');
+}
+// Rok/miesiąc wpisu prosto z tekstu "YYYY-MM-DD" (bez parsowania jako UTC)
+function entryYear(e) { return +e.date.slice(0,4); }
+function entryMonth(e) { return +e.date.slice(5,7) - 1; }
+function escapeHtml(s) {
+  return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
 function fmt(n) { return Math.abs(n).toLocaleString('pl-PL', {minimumFractionDigits:2, maximumFractionDigits:2}) + ' zł'; }
 function catById(id) { return [...CATS.income,...CATS.expense].find(c=>c.id===id) || {icon:'💰',label:'Inne',color:'#888'}; }
 
@@ -359,7 +372,7 @@ function renderHome() {
       html += `<div class="entry">
         <div class="cat-dot" style="background:${cat.color}22">${cat.icon}</div>
         <div class="entry-info">
-          <div class="entry-name">${e.name}</div>
+          <div class="entry-name">${escapeHtml(e.name)}</div>
           <div class="entry-meta">${cat.label}</div>
         </div>
         <div class="entry-amt ${e.type}">${e.type==='income'?'+':'−'}${fmt(e.amount)}</div>
@@ -371,7 +384,7 @@ function renderHome() {
 }
 
 function renderAddForm() {
-  document.getElementById('add-date').value = new Date().toISOString().slice(0,10);
+  document.getElementById('add-date').value = todayStr();
   document.getElementById('add-name').value = '';
   document.getElementById('add-amount').value = '';
   renderCatGrid();
@@ -415,10 +428,9 @@ function deleteEntry(id) {
 
 function renderStats() {
   const sc = document.getElementById('stats-content');
-  const now = new Date();
-  let filt = statPeriod==='month'
-    ? entries.filter(e=>{const dt=new Date(e.date);return dt.getFullYear()===now.getFullYear()&&dt.getMonth()===now.getMonth();})
-    : entries.filter(e=>new Date(e.date).getFullYear()===now.getFullYear());
+  const yearEntries = entries.filter(e=>entryYear(e)===statYear);
+  const filt = statPeriod==='month' ? yearEntries.filter(e=>entryMonth(e)===statMonth) : yearEntries;
+  const periodLabel = statPeriod==='month' ? MONTHS_PL[statMonth]+' '+statYear : String(statYear);
   const expByCat={}, incByCat={};
   filt.filter(e=>e.type==='expense').forEach(e=>{expByCat[e.cat]=(expByCat[e.cat]||0)+e.amount;});
   filt.filter(e=>e.type==='income').forEach(e=>{incByCat[e.cat]=(incByCat[e.cat]||0)+e.amount;});
@@ -433,8 +445,8 @@ function renderStats() {
     return`<div class="bar-row"><span class="bar-cat">${cat.icon} ${cat.label}</span><div class="bar-track"><div class="bar-fill" style="width:${pct}%;background:${cat.color}"></div></div><span class="bar-val inc">${fmt(val)}</span></div>`;
   }).join('')||'<p style="color:var(--text3);font-size:13px;padding:4px 0">Brak danych</p>';
   const monthData={};
-  entries.filter(e=>new Date(e.date).getFullYear()===now.getFullYear()).forEach(e=>{
-    const m=new Date(e.date).getMonth();
+  yearEntries.forEach(e=>{
+    const m=entryMonth(e);
     if(!monthData[m])monthData[m]={inc:0,exp:0};
     if(e.type==='income')monthData[m].inc+=e.amount;else monthData[m].exp+=e.amount;
   });
@@ -446,14 +458,19 @@ function renderStats() {
     <div>
       <div class="block-title">OKRES ANALIZY</div>
       <div class="period-tabs">
-        <button class="ptab${statPeriod==='month'?' active':''}" onclick="setStatPeriod('month')">Bieżący miesiąc</button>
-        <button class="ptab${statPeriod==='year'?' active':''}" onclick="setStatPeriod('year')">Bieżący rok</button>
+        <button class="ptab${statPeriod==='month'?' active':''}" onclick="setStatPeriod('month')">Miesiąc</button>
+        <button class="ptab${statPeriod==='year'?' active':''}" onclick="setStatPeriod('year')">Rok</button>
+      </div>
+      <div class="period-nav" style="justify-content:space-between;margin-top:10px">
+        <button onclick="shiftStatPeriod(-1)">‹</button>
+        <span>${periodLabel}</span>
+        <button onclick="shiftStatPeriod(1)">›</button>
       </div>
     </div>
     <div><div class="block-title">WYDATKI WG KATEGORII</div><div class="bar-chart">${expRows}</div></div>
     <div><div class="block-title">WPŁYWY WG KATEGORII</div><div class="bar-chart">${incRows}</div></div>
     <div>
-      <div class="block-title">PODSUMOWANIE MIESIĘCZNE — ${now.getFullYear()}</div>
+      <div class="block-title">PODSUMOWANIE MIESIĘCZNE — ${statYear}</div>
       <div class="month-table">
         <div class="mrow hdr"><span class="mname">Miesiąc</span><span class="minc">Wpływy</span><span class="mexp">Wydatki</span><span class="mbal">Saldo</span></div>
         ${monthRows}
@@ -462,6 +479,16 @@ function renderStats() {
 }
 
 function setStatPeriod(p) { statPeriod=p; renderStats(); }
+
+function shiftStatPeriod(d) {
+  if (statPeriod==='year') { statYear += d; }
+  else {
+    statMonth += d;
+    if (statMonth > 11) { statMonth = 0; statYear++; }
+    if (statMonth < 0) { statMonth = 11; statYear--; }
+  }
+  renderStats();
+}
 
 function renderExport() {
   const now = new Date();
@@ -557,25 +584,47 @@ function exportCSV(scope) {
 
 function exportJSON() {
   const payload = JSON.stringify({version:1,exported:new Date().toISOString(),entries},null,2);
-  downloadFile(payload, `budzet_backup_${new Date().toISOString().slice(0,10)}.json`, 'application/json');
+  downloadFile(payload, `budzet_backup_${todayStr()}.json`, 'application/json');
   showToast('✓ Backup JSON pobrany');
+}
+
+// Sprawdza i oczyszcza wpis z backupu; zwraca null, jeśli wpis jest nieprawidłowy
+function sanitizeEntry(e) {
+  if (!e || typeof e !== 'object') return null;
+  if (e.type !== 'income' && e.type !== 'expense') return null;
+  if (typeof e.name !== 'string' || !e.name.trim()) return null;
+  const amount = typeof e.amount === 'number' ? e.amount : parseFloat(String(e.amount).replace(',', '.'));
+  if (!isFinite(amount) || amount <= 0) return null;
+  if (typeof e.date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(e.date)) return null;
+  const [y, m, d] = e.date.split('-').map(Number);
+  const dt = new Date(y, m - 1, d);
+  if (dt.getFullYear() !== y || dt.getMonth() !== m - 1 || dt.getDate() !== d) return null;
+  const cat = CATS[e.type].some(c => c.id === e.cat) ? e.cat : (e.type === 'income' ? 'other_in' : 'other_ex');
+  const id = Number.isSafeInteger(e.id) ? e.id : null;
+  return { id, type: e.type, name: e.name.trim().slice(0, 200), amount: Math.round(amount * 100) / 100, date: e.date, cat };
 }
 
 function importJSON() {
   const inp = document.createElement('input');
-  inp.type='file'; inp.accept='.json';
+  inp.type='file'; inp.accept='application/json,.json';
   inp.onchange = e => {
     const file = e.target.files[0]; if (!file) return;
     const r = new FileReader();
     r.onload = ev => {
-      try {
-        const parsed = JSON.parse(ev.target.result);
-        if (!parsed.entries || !Array.isArray(parsed.entries)) throw new Error();
-        if (!confirm(`Importować ${parsed.entries.length} transakcji? Obecne dane zostaną zastąpione.`)) return;
-        entries = parsed.entries; saveData(entries);
-        showToast(`✓ Zaimportowano ${entries.length} transakcji`);
-        renderExport();
-      } catch { alert('Nieprawidłowy plik backup'); }
+      let parsed;
+      try { parsed = JSON.parse(ev.target.result); } catch { alert('Nieprawidłowy plik backup'); return; }
+      if (!parsed || !Array.isArray(parsed.entries)) { alert('Nieprawidłowy plik backup'); return; }
+      const valid = parsed.entries.map(sanitizeEntry).filter(Boolean);
+      const skipped = parsed.entries.length - valid.length;
+      if (!valid.length) { alert('Plik nie zawiera żadnych prawidłowych transakcji'); return; }
+      // Unikalne id (potrzebne do usuwania wpisów)
+      const used = new Set(); let next = Date.now();
+      valid.forEach(v => { if (v.id === null || used.has(v.id)) { while (used.has(next)) next++; v.id = next; } used.add(v.id); });
+      const msg = `Importować ${valid.length} transakcji?` + (skipped ? `\n(${skipped} nieprawidłowych zostanie pominiętych)` : '') + `\n\nObecne dane (${entries.length} transakcji) zostaną zastąpione.`;
+      if (!confirm(msg)) return;
+      entries = valid; saveData(entries);
+      showToast(`✓ Zaimportowano ${entries.length} transakcji`);
+      renderExport();
     };
     r.readAsText(file);
   };
@@ -596,7 +645,7 @@ if (isIOS && !isStandalone && !bannerDismissed) {
 }
 
 // Init
-document.getElementById('add-date').value = new Date().toISOString().slice(0,10);
+document.getElementById('add-date').value = todayStr();
 selectedCat = 'salary';
 renderCatGrid();
 renderHome();
