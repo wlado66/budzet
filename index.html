@@ -2,11 +2,16 @@
 <html lang="pl">
 <head>
 <meta charset="UTF-8"/>
-<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no"/>
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"/>
 <meta name="apple-mobile-web-app-capable" content="yes"/>
+<meta name="mobile-web-app-capable" content="yes"/>
 <meta name="apple-mobile-web-app-status-bar-style" content="default"/>
 <meta name="apple-mobile-web-app-title" content="Budżet"/>
-<meta name="theme-color" content="#ffffff"/>
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)"/>
+<meta name="theme-color" content="#1c1c1e" media="(prefers-color-scheme: dark)"/>
+<link rel="manifest" href="manifest.json"/>
+<link rel="apple-touch-icon" href="apple-touch-icon.png"/>
+<link rel="icon" type="image/png" href="icon-192.png"/>
 <title>Budżet Osobisty</title>
 <style>
   :root {
@@ -44,7 +49,6 @@
   #app { max-width: 430px; margin: 0 auto; height: 100%; display: flex; flex-direction: column; background: var(--bg); position: relative; overflow: hidden; }
   /* STATUS BAR SPACER */
   .safe-top { height: env(safe-area-inset-top, 0px); background: var(--bg); }
-  .safe-bot { height: env(safe-area-inset-bottom, 0px); background: var(--bg); }
 
   /* NAV */
   .nav { display: flex; border-top: 0.5px solid var(--border); background: var(--bg); padding-bottom: env(safe-area-inset-bottom, 0); }
@@ -172,6 +176,12 @@
     <button class="install-close" onclick="dismissBanner()">×</button>
   </div>
 
+  <div id="backup-banner" class="install-banner" style="display:none">
+    <span style="font-size:22px">💾</span>
+    <p onclick="goPage('export')" style="cursor:pointer"><strong id="backup-banner-text">Zrób kopię zapasową</strong><br>Dane są tylko na tym telefonie. Dotknij, aby przejść do eksportu.</p>
+    <button class="install-close" onclick="snoozeBackupBanner()">×</button>
+  </div>
+
   <div class="pages">
     <!-- HOME -->
     <div class="page active" id="page-home">
@@ -215,7 +225,7 @@
         </div>
         <div class="form-section">
           <div class="form-label">KWOTA (ZŁ)</div>
-          <input class="form-input" id="add-amount" type="number" min="0.01" step="0.01" placeholder="0,00" inputmode="decimal"/>
+          <input class="form-input" id="add-amount" type="text" placeholder="0,00" inputmode="decimal" autocomplete="off"/>
         </div>
         <div class="form-section">
           <div class="form-label">DATA</div>
@@ -254,7 +264,6 @@
       <span class="nav-icon">📤</span>Eksport
     </button>
   </div>
-  <div class="safe-bot"></div>
 </div>
 
 <div class="toast" id="toast"></div>
@@ -309,10 +318,46 @@ function escapeHtml(s) {
 function fmt(n) { return Math.abs(n).toLocaleString('pl-PL', {minimumFractionDigits:2, maximumFractionDigits:2}) + ' zł'; }
 function catById(id) { return [...CATS.income,...CATS.expense].find(c=>c.id===id) || {icon:'💰',label:'Inne',color:'#888'}; }
 
+// iPadOS 13+ przedstawia się jako Mac — rozpoznajemy go po ekranie dotykowym
+const isIOS = /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+
+// Kwota wpisana z przecinkiem lub kropką, np. "12,50" / "1 200.5"
+function parseAmount(s) {
+  const clean = String(s).replace(/[\s ]/g, '').replace(',', '.');
+  if (!/^\d+(\.\d{0,2})?$/.test(clean)) return NaN;
+  return Math.round(parseFloat(clean) * 100) / 100;
+}
+
+let toastTimer = null;
 function showToast(msg) {
   const t = document.getElementById('toast');
   t.textContent = msg; t.className = 'toast show';
-  setTimeout(() => t.className = 'toast', 2500);
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => t.className = 'toast', 2500);
+}
+
+// ── Kopia zapasowa: przypomnienie ──
+const BACKUP_REMIND_DAYS = 30;
+function daysSince(ts) { return (Date.now() - ts) / 86400000; }
+function lastBackupTs() { return +localStorage.getItem('last_backup') || 0; }
+function updateBackupBanner() {
+  const last = lastBackupTs();
+  const snoozed = +localStorage.getItem('backup_snooze') || 0;
+  const need = entries.length > 0 && (!last || daysSince(last) > BACKUP_REMIND_DAYS) && Date.now() > snoozed;
+  document.getElementById('backup-banner-text').textContent = last
+    ? `Ostatnia kopia: ${Math.floor(daysSince(last))} dni temu`
+    : 'Nie masz jeszcze kopii zapasowej';
+  document.getElementById('backup-banner').style.display = need ? 'flex' : 'none';
+}
+function snoozeBackupBanner() {
+  localStorage.setItem('backup_snooze', String(Date.now() + 7 * 86400000));
+  updateBackupBanner();
+}
+function fmtBackupDate() {
+  const last = lastBackupTs();
+  if (!last) return 'nigdy';
+  const d = new Date(last);
+  return `${String(d.getDate()).padStart(2,'0')}.${String(d.getMonth()+1).padStart(2,'0')}.${d.getFullYear()}`;
 }
 
 function goPage(p) {
@@ -334,10 +379,8 @@ function shiftPeriod(d) {
 }
 
 function renderHome() {
-  const filtered = entries.filter(e => {
-    const dt = new Date(e.date);
-    return dt.getFullYear()===viewYear && dt.getMonth()===viewMonth;
-  });
+  updateBackupBanner();
+  const filtered = entries.filter(e => entryYear(e)===viewYear && entryMonth(e)===viewMonth);
   document.getElementById('period-display').textContent = MONTHS_PL[viewMonth] + ' ' + viewYear;
 
   // Saldo całkowite
@@ -360,9 +403,8 @@ function renderHome() {
     list.innerHTML = '<div class="empty-state"><div class="big">💸</div><p>Brak transakcji w tym miesiącu.<br>Dodaj pierwszą!</p></div>';
     return;
   }
-  const sorted = [...filtered].sort((a,b) => new Date(b.date)-new Date(a.date));
   const groups = {};
-  sorted.forEach(e => { if (!groups[e.date]) groups[e.date]=[]; groups[e.date].push(e); });
+  filtered.forEach(e => { if (!groups[e.date]) groups[e.date]=[]; groups[e.date].push(e); });
   let html = '';
   Object.keys(groups).sort((a,b)=>b.localeCompare(a)).forEach(date => {
     const [y,m,d] = date.split('-');
@@ -409,12 +451,14 @@ function selectCat(id) { selectedCat=id; renderCatGrid(); }
 
 function addEntry() {
   const name = document.getElementById('add-name').value.trim();
-  const amt = parseFloat(document.getElementById('add-amount').value);
+  const amtRaw = document.getElementById('add-amount').value.trim();
+  const amt = parseAmount(amtRaw);
   const date = document.getElementById('add-date').value;
-  if (!name || isNaN(amt) || amt<=0 || !date) { showToast('⚠️ Wypełnij wszystkie pola!'); return; }
+  if (!name || !amtRaw || !date) { showToast('⚠️ Wypełnij wszystkie pola!'); return; }
+  if (isNaN(amt) || amt<=0) { showToast('⚠️ Nieprawidłowa kwota, np. 12,50'); return; }
   entries.unshift({id:Date.now(), type:addType, name, amount:amt, date, cat:selectedCat});
   saveData(entries);
-  const dt = new Date(date); viewYear=dt.getFullYear(); viewMonth=dt.getMonth();
+  viewYear=+date.slice(0,4); viewMonth=+date.slice(5,7)-1;
   showToast('✓ Transakcja zapisana');
   goPage('home');
 }
@@ -494,7 +538,7 @@ function renderExport() {
   const now = new Date();
   const totalInc = entries.filter(e=>e.type==='income').reduce((s,e)=>s+e.amount,0);
   const totalExp = entries.filter(e=>e.type==='expense').reduce((s,e)=>s+e.amount,0);
-  const years = [...new Set(entries.map(e=>new Date(e.date).getFullYear()))].sort((a,b)=>b-a);
+  const years = [...new Set(entries.map(entryYear))].sort((a,b)=>b-a);
   const yearOpts = years.map(y=>`<option value="${y}">${y}</option>`).join('');
   document.getElementById('export-content').innerHTML=`
     <div class="summary-box">
@@ -532,7 +576,7 @@ function renderExport() {
       <div class="exp-section-title">KOPIA ZAPASOWA</div>
       <div class="exp-opt" onclick="exportJSON()">
         <div class="exp-icon" style="background:#FBEAF0">💾</div>
-        <div class="exp-info"><div class="exp-title">Backup JSON</div><div class="exp-desc">Pełna kopia · można przywrócić</div></div>
+        <div class="exp-info"><div class="exp-title">Backup JSON</div><div class="exp-desc">Pełna kopia · ostatnia: ${fmtBackupDate()}</div></div>
         <span class="exp-arrow">↓</span>
       </div>
       <div class="exp-opt" onclick="importJSON()">
@@ -549,43 +593,61 @@ function buildCSV(data) {
   const rows = data.map(e => {
     const [y,m,d] = e.date.split('-');
     const cat = catById(e.cat);
-    return `${d}.${m}.${y};${e.type==='income'?'Wpływ':'Wydatek'};"${e.name.replace(/"/g,'""')}";${cat.label};${e.amount.toFixed(2).replace('.',',')}`;
+    // Apostrof przed =,+,-,@ — żeby Excel nie potraktował opisu jak formuły
+    const safeName = /^[=+\-@\t\r]/.test(e.name) ? "'" + e.name : e.name;
+    return `${d}.${m}.${y};${e.type==='income'?'Wpływ':'Wydatek'};"${safeName.replace(/"/g,'""')}";${cat.label};${e.amount.toFixed(2).replace('.',',')}`;
   }).join('\r\n');
   return BOM + header + rows;
 }
 
-function downloadFile(content, filename, mime) {
+// Na iPhonie: arkusz udostępniania (Zachowaj w Plikach, AirDrop, Mail...).
+// Pobieranie przez <a download> w aplikacji z ekranu głównego działa na iOS zawodnie.
+// Zwraca true, jeśli plik został zapisany/udostępniony, false jeśli użytkownik anulował.
+async function saveFile(content, filename, mime) {
+  if (isIOS && navigator.canShare) {
+    const file = new File([content], filename, {type: mime});
+    if (navigator.canShare({files:[file]})) {
+      try { await navigator.share({files:[file]}); return true; }
+      catch (err) { if (err && err.name === 'AbortError') return false; /* inny błąd → próbujemy pobrać */ }
+    }
+  }
   const blob = new Blob([content], {type: mime});
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
-  a.href=url; a.download=filename; a.click();
-  setTimeout(()=>URL.revokeObjectURL(url),1000);
+  a.href=url; a.download=filename;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(()=>URL.revokeObjectURL(url),60000);
+  return true;
 }
 
-function exportCSV(scope) {
+async function exportCSV(scope) {
   const now = new Date();
+  const byDate = (a,b)=>b.date.localeCompare(a.date);
   let data, name;
-  if (scope==='all') { data=[...entries].sort((a,b)=>b.date.localeCompare(a.date)); name='budzet_wszystkie.csv'; }
+  if (scope==='all') { data=[...entries].sort(byDate); name='budzet_wszystkie.csv'; }
   else if (scope==='month') {
-    data=entries.filter(e=>{const dt=new Date(e.date);return dt.getFullYear()===now.getFullYear()&&dt.getMonth()===now.getMonth();}).sort((a,b)=>b.date.localeCompare(a.date));
+    data=entries.filter(e=>entryYear(e)===now.getFullYear()&&entryMonth(e)===now.getMonth()).sort(byDate);
     name=`budzet_${now.getFullYear()}_${String(now.getMonth()+1).padStart(2,'0')}.csv`;
   } else if (scope==='year') {
-    data=entries.filter(e=>new Date(e.date).getFullYear()===now.getFullYear()).sort((a,b)=>b.date.localeCompare(a.date));
+    data=entries.filter(e=>entryYear(e)===now.getFullYear()).sort(byDate);
     name=`budzet_${now.getFullYear()}.csv`;
   } else if (scope==='sel-year') {
     const y=parseInt(document.getElementById('sel-year').value);
-    data=entries.filter(e=>new Date(e.date).getFullYear()===y).sort((a,b)=>b.date.localeCompare(a.date));
+    data=entries.filter(e=>entryYear(e)===y).sort(byDate);
     name=`budzet_${y}.csv`;
   }
   if (!data.length) { showToast('Brak danych do eksportu'); return; }
-  downloadFile(buildCSV(data), name, 'text/csv;charset=utf-8');
-  showToast(`✓ Pobrano: ${name}`);
+  if (await saveFile(buildCSV(data), name, 'text/csv')) showToast(`✓ Zapisano: ${name}`);
 }
 
-function exportJSON() {
+async function exportJSON() {
+  if (!entries.length) { showToast('Brak danych do kopii'); return; }
   const payload = JSON.stringify({version:1,exported:new Date().toISOString(),entries},null,2);
-  downloadFile(payload, `budzet_backup_${todayStr()}.json`, 'application/json');
-  showToast('✓ Backup JSON pobrany');
+  if (await saveFile(payload, `budzet_backup_${todayStr()}.json`, 'application/json')) {
+    localStorage.setItem('last_backup', String(Date.now()));
+    showToast('✓ Kopia zapasowa zapisana');
+    renderExport();
+  }
 }
 
 // Sprawdza i oczyszcza wpis z backupu; zwraca null, jeśli wpis jest nieprawidłowy
@@ -637,7 +699,6 @@ function dismissBanner() {
 }
 
 // Pokaż baner instalacji na iOS jeśli nie jest zainstalowana jako PWA
-const isIOS = /iphone|ipad|ipod/i.test(navigator.userAgent);
 const isStandalone = window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone;
 const bannerDismissed = localStorage.getItem('banner_dismissed');
 if (isIOS && !isStandalone && !bannerDismissed) {
@@ -649,6 +710,16 @@ document.getElementById('add-date').value = todayStr();
 selectedCat = 'salary';
 renderCatGrid();
 renderHome();
+
+// Prośba, by system nie usuwał danych przy braku miejsca
+if (navigator.storage && navigator.storage.persist) {
+  navigator.storage.persist().catch(()=>{});
+}
+
+// Tryb offline (service worker). Nowa wersja z GitHuba pobiera się sama, gdy jest internet.
+if ('serviceWorker' in navigator && location.protocol === 'https:') {
+  navigator.serviceWorker.register('sw.js').catch(()=>{});
+}
 </script>
 </body>
 </html>
